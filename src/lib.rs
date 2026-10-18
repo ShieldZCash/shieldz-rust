@@ -19,6 +19,6 @@ mod client;
 mod error;
 mod webhooks;
 
-pub use client::{Invoices, Shieldz};
+pub use client::{Catalog, Invoices, Shieldz};
 pub use error::ShieldzError;
 pub use webhooks::{construct_event, verify_signature, SignatureVerificationError, VerifyOptions};

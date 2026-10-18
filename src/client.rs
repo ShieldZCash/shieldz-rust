@@ -3,10 +3,24 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
 const DEFAULT_BASE_URL: &str = "https://shieldz.cash/api/v1";
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Percent-encodes an ID for one path segment, so a `/` in it can't reach
+/// another endpoint.
+fn segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for b in id.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
 
 fn auto_idempotency_key() -> String {
     let nanos = SystemTime::now()
@@ -53,6 +67,30 @@ impl Shieldz {
 
     pub fn invoices(&self) -> Invoices<'_> {
         Invoices { client: self }
+    }
+
+    /// Things you sell. `default_price_data` sets a product's price.
+    pub fn products(&self) -> Catalog<'_> {
+        Catalog {
+            client: self,
+            path: "/products",
+        }
+    }
+
+    /// What a product costs. A price's amount never changes.
+    pub fn prices(&self) -> Catalog<'_> {
+        Catalog {
+            client: self,
+            path: "/prices",
+        }
+    }
+
+    /// Hosted order pages (`/l/plink_…`), also opened by the widget's buy button.
+    pub fn payment_links(&self) -> Catalog<'_> {
+        Catalog {
+            client: self,
+            path: "/payment_links",
+        }
     }
 
     fn request(
@@ -167,7 +205,7 @@ impl<'a> Invoices<'a> {
 
     pub fn retrieve(&self, id: &str) -> Result<Value, ShieldzError> {
         self.client
-            .request("GET", &format!("/invoices/{}", id), &[], None)
+            .request("GET", &format!("/invoices/{}", segment(id)), &[], None)
     }
 
     pub fn list(&self, query: &[(&str, String)]) -> Result<Value, ShieldzError> {
@@ -208,5 +246,38 @@ impl<'a> Invoices<'a> {
                 return Ok(out);
             }
         }
+    }
+}
+
+/// Products, prices and payment links: the catalog a buy button or payment
+/// link sells from, so a buyer's browser never sets the price.
+pub struct Catalog<'a> {
+    client: &'a Shieldz,
+    path: &'static str,
+}
+
+impl<'a> Catalog<'a> {
+    pub fn create(&self, params: Value) -> Result<Value, ShieldzError> {
+        self.client.request("POST", self.path, &[], Some(params))
+    }
+
+    pub fn retrieve(&self, id: &str) -> Result<Value, ShieldzError> {
+        self.client
+            .request("GET", &format!("{}/{}", self.path, segment(id)), &[], None)
+    }
+
+    /// Products: `default_price_data` adds a new price. Prices: only `active`.
+    pub fn update(&self, id: &str, params: Value) -> Result<Value, ShieldzError> {
+        self.client.request(
+            "POST",
+            &format!("{}/{}", self.path, segment(id)),
+            &[],
+            Some(params),
+        )
+    }
+
+    /// Products take `active`, prices `product`.
+    pub fn list(&self, query: &[(&str, String)]) -> Result<Value, ShieldzError> {
+        self.client.request("GET", self.path, query, None)
     }
 }

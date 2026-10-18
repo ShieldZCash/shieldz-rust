@@ -46,6 +46,43 @@ let all = shieldz.invoices().list_all(&[("status", "paid".into())])?; // follows
 
 Retryable POSTs get an auto `idempotency_key` so a retried create can't duplicate; pass your own to tie it to an order.
 
+## Products, prices & payment links
+
+Sell from a catalog, the way Stripe does: prices live in Shieldz, so a buyer's
+browser can never change what they pay.
+
+```rust
+let hoodie = shieldz.products().create(json!({
+    "name": "Blue hoodie",
+    "default_price_data": { "unit_amount_usd_cents": 4999 },
+}))?;
+
+// A hosted page (link["url"]) and the target of the widget's buy button:
+//   <button data-shieldz-link="plink_…">Buy now</button>
+let link = shieldz.payment_links().create(json!({
+    "line_items": [{ "product": hoodie["id"], "adjustable_quantity": { "enabled": true, "maximum": 5 } }],
+    "collect_shipping_address": true,
+}))?;
+
+// Or price an order on your server:
+let invoice = shieldz.invoices().create(json!({
+    "line_items": [
+        { "price": hoodie["default_price"]["id"], "quantity": 2 },
+        { "price_data": { "name": "Gift wrap", "unit_amount_usd_cents": 300 } },
+    ],
+    "client_reference_id": "A-1043",
+}))?;
+```
+
+Paid invoices carry `line_items`, `payment_link`, `client_reference_id` and,
+when the link asked for it, `shipping`.
+
+Products and payment links have no test mode: a link takes real payments
+whichever key made it. To try a priced checkout without real money, create an
+invoice with `line_items` and an `sk_test_` key. A checkout's total must be
+from $1 to $100,000. The full walkthrough is in
+[`examples/catalog.rs`](examples/catalog.rs) (`cargo run --example catalog`).
+
 ## Webhooks
 
 Verify against the **raw request body**:

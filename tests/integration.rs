@@ -109,6 +109,21 @@ fn start_mock() -> (String, Arc<Mutex<Vec<Recorded>>>) {
                 }
             } else if r.method == "GET" && r.path.starts_with("/invoices/inv_1") {
                 respond(&mut stream, 200, &invoice.to_string());
+            } else if ["/products", "/prices", "/payment_links"]
+                .iter()
+                .any(|p| r.path.starts_with(p))
+            {
+                let parsed: serde_json::Value = serde_json::from_str(&r.body).unwrap_or(json!({}));
+                let status = if r.method == "POST" && !r.path[1..].contains('/') {
+                    201
+                } else {
+                    200
+                };
+                respond(
+                    &mut stream,
+                    status,
+                    &json!({"id":"obj_1","echo":parsed}).to_string(),
+                );
             } else if r.method == "GET" && r.path.starts_with("/invoices") {
                 respond(
                     &mut stream,
@@ -250,4 +265,56 @@ fn webhook_custom_now_tolerance() {
         now: Some(t + 10),
     };
     assert!(verify_signature(body.as_bytes(), &h, SECRET, &opts).is_ok());
+}
+
+#[test]
+fn catalog_routes_and_bodies() {
+    let (url, rec) = start_mock();
+    let s = Shieldz::new("sk_test").with_base_url(&url);
+    let p = s
+        .products()
+        .create(json!({"name":"Blue hoodie","default_price_data":{"unit_amount_usd_cents":4999}}))
+        .unwrap();
+    assert_eq!(
+        p["echo"]["default_price_data"]["unit_amount_usd_cents"],
+        4999
+    );
+    // Every POST gets an idempotency key so a retry can't create twice.
+    assert!(p["echo"]["idempotency_key"]
+        .as_str()
+        .unwrap()
+        .starts_with("auto_"));
+    s.products()
+        .update("prod_1", json!({"active":false}))
+        .unwrap();
+    s.products()
+        .list(&[("active", "true".to_string())])
+        .unwrap();
+    s.prices()
+        .create(json!({"product":"prod_1","unit_amount_usd_cents":8999}))
+        .unwrap();
+    s.payment_links()
+        .create(json!({"line_items":[{"product":"prod_1"}],"collect_shipping_address":true}))
+        .unwrap();
+    s.payment_links().retrieve("plink/../x").unwrap();
+    let r = rec.lock().unwrap();
+    let calls: Vec<(String, String)> = r
+        .iter()
+        .map(|x| (x.method.clone(), x.path.clone()))
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            ("POST".to_string(), "/products".to_string()),
+            ("POST".to_string(), "/products/prod_1".to_string()),
+            ("GET".to_string(), "/products?active=true".to_string()),
+            ("POST".to_string(), "/prices".to_string()),
+            ("POST".to_string(), "/payment_links".to_string()),
+            // IDs are escaped into the path.
+            (
+                "GET".to_string(),
+                "/payment_links/plink%2F..%2Fx".to_string()
+            ),
+        ]
+    );
 }
